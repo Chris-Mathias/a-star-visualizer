@@ -1,55 +1,111 @@
 <!DOCTYPE html>
 <html lang="pt-br">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Visualizador A* Responsivo</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-</head>
-<body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Visualizador A*</title>
+    <link
+      rel="stylesheet"
+      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"
+    />
+    <link
+      rel="stylesheet"
+      href="{{ url_for('static', filename='style.css') }}"
+    />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+  </head>
+  <body>
     <div class="container">
+      <aside class="controls-sidebar">
         <header>
-            <h1>Visualizador do Algoritmo A*</h1>
-            <p class="subtitle">Uma ferramenta interativa para visualizar a busca de caminhos</p>
+          <h1>Visualizador A*</h1>
+          <p class="subtitle">Análise de Algoritmos de Busca</p>
         </header>
 
-        <main>
-            <div class="controls-panel">
-                <div class="control-group main-actions">
-                    <button id="solveBtn" title="Encontrar Caminho"><i class="fas fa-play"></i> Iniciar</button>
-                    <button id="mazeBtn" title="Gerar Labirinto Aleatório"><i class="fas fa-dungeon"></i> Gerar Labirinto</button>
-                    <button id="clearBtn" title="Limpar Tudo"><i class="fas fa-trash"></i> Limpar</button>
-                </div>
-                <div class="control-group settings">
-                    <div>
-                        <label for="width">Largura:</label>
-                        <input type="number" id="width" value="69" min="11" max="99" step="2">
-                    </div>
-                    <div>
-                        <label for="height">Altura:</label>
-                        <input type="number" id="height" value="37" min="11" max="79" step="2">
-                    </div>
-                    <div>
-                        <label for="imperfection">Imperfeição: <span id="imperfectionValue">0%</span></label>
-                        <input type="range" id="imperfection" min="0" max="0.5" value="0" step="0.05">
-                    </div>
-                     <div>
-                        <label for="speed"><i class="fas fa-tachometer-alt"></i> Velocidade:</label>
-                        <input type="range" id="speed" min="1" max="100" value="50" step="1">
-                    </div>
-                </div>
+        <div class="control-group">
+          <h3>Configurações do Labirinto</h3>
+          <div class="input-group">
+            <div>
+              <label for="width">Largura</label>
+              <input
+                type="number"
+                id="width"
+                value="71"
+                min="11"
+                max="99"
+                step="2"
+              />
             </div>
+            <div>
+              <label for="height">Altura</label>
+              <input
+                type="number"
+                id="height"
+                value="51"
+                min="11"
+                max="79"
+                step="2"
+              />
+            </div>
+          </div>
+          <div>
+            <label for="imperfection" style="margin-top: 12px"
+              >Imperfeição: <span id="imperfectionValue">0%</span></label
+            >
+            <input
+              type="range"
+              id="imperfection"
+              min="0"
+              max="1"
+              value="0.2"
+              step="0.05"
+            />
+          </div>
+        </div>
 
-            <div class="canvas-container">
-                <canvas id="gridCanvas"></canvas>
-            </div>
+        <div class="control-group">
+          <h3>Configurações do Solver</h3>
+          <label for="heuristic">Heurística</label>
+          <select id="heuristic">
+            <option value="manhattan" selected>Manhattan</option>
+            <option value="euclidean">Euclidean</option>
+            <option value="octile">Octile</option>
+          </select>
+          <label for="speed" style="margin-top: 12px">Velocidade</label>
+          <input
+            type="range"
+            id="speed"
+            min="1"
+            max="100"
+            value="75"
+            step="1"
+          />
+        </div>
 
-            <div class="instructions">
-                <p><i class="fas fa-mouse-pointer"></i> **Dicas:** Clique e arraste para desenhar obstáculos. Use o botão direito para apagar.</p>
-            </div>
-        </main>
+        <div class="button-group">
+          <button id="solveBtn">
+            <i class="fas fa-play"></i> Iniciar Solver
+          </button>
+          <button id="mazeBtn">
+            <i class="fas fa-dungeon"></i> Gerar Labirinto
+          </button>
+          <button id="clearBtn">
+            <i class="fas fa-trash"></i> Limpar Grid
+          </button>
+          <a href="/compare" class="compare-link">
+            <button id="compareBtn">
+              <i class="fas fa-balance-scale"></i> Comparar Heurísticas
+            </button>
+          </a>
+        </div>
+
+        <div id="metrics-panel" style="display: none"></div>
+      </aside>
+
+      <main class="canvas-container">
+        <canvas id="gridCanvas"></canvas>
+      </main>
     </div>
     <script src="{{ url_for('static', filename='script.js') }}"></script>
-</body>
+  </body>
 </html>

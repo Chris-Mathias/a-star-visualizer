@@ -1,4 +1,6 @@
 document.addEventListener('DOMContentLoaded', () => {
+    const socket = io.connect(location.protocol + '//' + document.domain + ':' + location.port);
+
     const canvas = document.getElementById('gridCanvas');
     const ctx = canvas.getContext('2d');
     const canvasContainer = document.querySelector('.canvas-container');
@@ -8,42 +10,24 @@ document.addEventListener('DOMContentLoaded', () => {
     const heightInput = document.getElementById('height');
     const imperfectionInput = document.getElementById('imperfection');
     const imperfectionValueSpan = document.getElementById('imperfectionValue');
+    const heuristicSelect = document.getElementById('heuristic'); // Novo
+    const metricsPanel = document.getElementById('metrics-panel'); // Novo
 
-    // --- NOVA LÓGICA DE VALIDAÇÃO ---
-    // Função para garantir que o valor do input esteja dentro dos limites min/max
     function validateNumberInput(input) {
         const min = parseInt(input.min);
         const max = parseInt(input.max);
         let value = parseInt(input.value);
-
-        if (isNaN(value)) {
-            value = min; // Reseta para o mínimo se não for um número
-        }
-        if (value > max) {
-            value = max; // Corrige se for maior que o máximo
-        }
-        if (value < min) {
-            value = min; // Corrige se for menor que o mínimo
-        }
-        
-        // Garante que o valor seja ímpar, conforme exigido pelo gerador
-        if (value % 2 === 0) {
-            value--;
-        }
-
+        if (isNaN(value)) value = min;
+        if (value > max) value = max;
+        if (value < min) value = min;
+        if (value % 2 === 0) value--;
         input.value = value;
     }
-    // Adiciona o evento 'change' que é disparado quando o campo perde o foco
     widthInput.addEventListener('change', () => validateNumberInput(widthInput));
     heightInput.addEventListener('change', () => validateNumberInput(heightInput));
-    // --- FIM DA NOVA LÓGICA ---
 
-
-    // Dimensões lógicas do grid (agora são variáveis)
     let M = parseInt(heightInput.value);
     let N = parseInt(widthInput.value);
-
-    // Variáveis que serão recalculadas
     let CELL_SIZE;
 
     const COLORS = {
@@ -57,6 +41,12 @@ document.addEventListener('DOMContentLoaded', () => {
     let obstacles = new Set();
     let isDrawing = false;
     let isAnimating = false;
+    let lastAnimationData = {};
+
+    function clearMetrics() {
+        metricsPanel.style.display = 'none';
+        metricsPanel.innerHTML = '';
+    }
 
     function setupCanvas() {
         M = parseInt(heightInput.value);
@@ -67,32 +57,39 @@ document.addEventListener('DOMContentLoaded', () => {
         heightInput.value = M;
         widthInput.value = N;
 
-        const containerWidth = canvasContainer.clientWidth;
-        CELL_SIZE = Math.floor(containerWidth / N);
+        // --- LÓGICA DE RESPONSIVIDADE ---
+        const containerWidth = canvasContainer.clientWidth - 40; // Subtrai o padding
+        const containerHeight = canvasContainer.clientHeight - 40;
+
+        // Calcula o tamanho da célula com base na dimensão que mais restringe
+        const cellWidth = Math.floor(containerWidth / N);
+        const cellHeight = Math.floor(containerHeight / M);
+        CELL_SIZE = Math.min(cellWidth, cellHeight);
         
         canvas.width = N * CELL_SIZE;
         canvas.height = M * CELL_SIZE;
+        // --- FIM DA LÓGICA ---
         
         start = { x: 1, y: 1 };
         end = { x: M - 2, y: N - 2 };
         
+        lastAnimationData = {};
+        clearMetrics();
         drawGrid();
     }
 
-    function drawGrid(animationData = {}) {
+    function drawGrid(animationData = {}) { /* ... sem alterações ... */
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         for (let r = 0; r < M; r++) {
             for (let c = 0; c < N; c++) {
                 let color = COLORS.bg;
                 const key = `${r}-${c}`;
-
                 if (animationData.open?.has(key)) color = COLORS.open;
                 if (animationData.closed?.has(key)) color = COLORS.closed;
                 if (obstacles.has(key)) color = COLORS.obstacle;
                 if (animationData.path?.has(key)) color = COLORS.path;
                 if (r === start.x && c === start.y) color = COLORS.start;
                 if (r === end.x && c === end.y) color = COLORS.end;
-                
                 ctx.fillStyle = color;
                 ctx.fillRect(c * CELL_SIZE, r * CELL_SIZE, CELL_SIZE, CELL_SIZE);
             }
@@ -119,70 +116,35 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById('clearBtn').disabled = state;
         widthInput.disabled = state;
         heightInput.disabled = state;
+        heuristicSelect.disabled = state; // Desativa o seletor durante a animação
     }
 
-    async function solve() {
+    function solve() {
         if (isAnimating) return;
         isAnimating = true;
         setControlsDisabled(true);
+        lastAnimationData = {};
+        clearMetrics();
+        drawGrid();
 
         const obstacleArray = Array.from(obstacles).map(obs => obs.split('-').map(Number));
         
-        const response = await fetch('http://127.0.0.1:5000/solve', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                m: M, n: N,
-                start: [start.x, start.y],
-                end: [end.x, end.y],
-                obstacles: obstacleArray
-            }),
-        });
-        const data = await response.json();
-        await animateSteps(data.steps, data.path);
-        
-        isAnimating = false;
-        setControlsDisabled(false);
-    }
-
-    function animateSteps(steps, path) {
-        return new Promise(resolve => {
-            let i = 0;
-            function animate() {
-                if (i >= steps.length) {
-                    const finalStep = steps[steps.length - 1] || { open: [], closed: [] };
-                    const finalAnimationData = {
-                        open: new Set(finalStep.open.map(([r, c]) => `${r}-${c}`)),
-                        closed: new Set(finalStep.closed.map(([r, c]) => `${r}-${c}`)),
-                        path: new Set(path.map(([r, c]) => `${r}-${c}`))
-                    };
-                    drawGrid(finalAnimationData);
-                    resolve();
-                    return;
-                }
-                
-                const step = steps[i];
-                const animationData = {
-                    open: new Set(step.open.map(([r, c]) => `${r}-${c}`)),
-                    closed: new Set(step.closed.map(([r, c]) => `${r}-${c}`))
-                };
-                drawGrid(animationData);
-
-                i++;
-                const delay = 101 - document.getElementById('speed').value;
-                setTimeout(animate, delay);
-            }
-            animate();
+        // Emite o evento com a heurística selecionada
+        socket.emit('solve_maze', {
+            m: M, n: N,
+            start: [start.x, start.y],
+            end: [end.x, end.y],
+            obstacles: obstacleArray,
+            speed: parseInt(document.getElementById('speed').value),
+            heuristic: heuristicSelect.value // NOVO
         });
     }
-
+    
     async function generateMaze() {
         if (isAnimating) return;
-        
         setupCanvas();
         obstacles.clear();
-
-        const response = await fetch('http://127.0.0.1:5000/generate_maze_api', {
+        const response = await fetch('/generate_maze_api', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -200,26 +162,52 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isAnimating) return;
         setupCanvas();
         obstacles.clear();
+        clearMetrics();
         drawGrid();
     }
 
-    function handleDraw(e) {
+    function handleDraw(e) { /* ... sem alterações ... */
         e.preventDefault();
+        if (isAnimating) return;
         const rect = canvas.getBoundingClientRect();
         const c = Math.floor((e.clientX - rect.left) / CELL_SIZE);
         const r = Math.floor((e.clientY - rect.top) / CELL_SIZE);
-
         if (r < 0 || r >= M || c < 0 || c >= N) return;
         if ((r === start.x && c === start.y) || (r === end.x && c === end.y)) return;
-        
         const key = `${r}-${c}`;
-        if (e.buttons === 1) {
-            obstacles.add(key);
-        } else if (e.buttons === 2) {
-             obstacles.delete(key);
-        }
+        if (e.buttons === 1) obstacles.add(key);
+        else if (e.buttons === 2) obstacles.delete(key);
         drawGrid();
     }
+
+    socket.on('update_step', (data) => {
+        const step = data.step;
+        lastAnimationData = {
+            open: new Set(step.open.map(([r, c]) => `${r}-${c}`)),
+            closed: new Set(step.closed.map(([r, c]) => `${r}-${c}`))
+        };
+        drawGrid(lastAnimationData);
+    });
+
+    // Listener de solução modificado para aceitar métricas
+    socket.on('solution_path', (data) => {
+        lastAnimationData.path = new Set(data.path.map(([r, c]) => `${r}-${c}`));
+        drawGrid(lastAnimationData);
+        
+        // Exibe as métricas
+        const metrics = data.metrics;
+        if (metrics) {
+            metricsPanel.innerHTML = `
+                <p><strong>Comprimento do Caminho:</strong> ${metrics.path_length}</p>
+                <p><strong>Custo do Caminho:</strong> ${metrics.path_cost}</p>
+                <p><strong>Nós Expandidos:</strong> ${metrics.nodes_expanded}</p>
+            `;
+            metricsPanel.style.display = 'block';
+        }
+
+        isAnimating = false;
+        setControlsDisabled(false);
+    });
 
     canvas.addEventListener('mousedown', (e) => { isDrawing = true; handleDraw(e); });
     canvas.addEventListener('mousemove', (e) => { if (isDrawing) handleDraw(e); });

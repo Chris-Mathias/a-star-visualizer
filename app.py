@@ -1,8 +1,12 @@
+import eventlet
+eventlet.monkey_patch()
 from flask import Flask, jsonify, request, render_template
+from flask_socketio import SocketIO
 from flask_cors import CORS
 import heapq
 import time
 import random
+import math
 from typing import List, Tuple, Optional, Set
 
 # --- LÓGICA DO ALGORITMO A* E GERAÇÃO DE LABIRINTO ---
@@ -99,48 +103,112 @@ class Grid:
                     result.append((self.matrix[nx][ny], cost))
         return result
 
-def heuristic(a: Position, b: Position) -> int: return 10 * (abs(a.x - b.x) + abs(a.y - b.y))
-
 def reconstruct_path(current: Position) -> List[Tuple[int, int]]:
     path = []
     while current: path.append((current.x, current.y)); current = current.parent
     return path[::-1]
 
+def heuristic_manhattan(a: Position, b: Position) -> int:
+    return 10 * (abs(a.x - b.x) + abs(a.y - b.y))
+
+def heuristic_euclidean(a: Position, b: Position) -> int:
+    return round(10 * math.sqrt((a.x - b.x)**2 + (a.y - b.y)**2))
+
+def heuristic_octile(a: Position, b: Position) -> int:
+    dx = abs(a.x - b.x)
+    dy = abs(a.y - b.y)
+    return 14 * min(dx, dy) + 10 * abs(dx - dy)
+
 class AStarSolver:
-    def __init__(self, grid: Grid): self.grid = grid
+    def __init__(self, grid: Grid, heuristic_func, sio_instance=None, speed=50, event_prefix=''):
+        self.grid = grid
+        self.heuristic = heuristic_func
+        self.sio = sio_instance
+        self.delay = (101 - speed) / 1000.0
+        self.update_event = f'update_step_{event_prefix}' if event_prefix else 'update_step'
+        self.solution_event = f'solution_path_{event_prefix}' if event_prefix else 'solution_path'
 
     def run(self, origin_pos: Position, dest_pos: Position):
-        open_heap, open_set, closed_set, steps = [], {origin_pos}, set(), []
-        origin_pos.cost, origin_pos.f = 0, heuristic(origin_pos, dest_pos)
+        open_heap, open_set, closed_set = [], {origin_pos}, set()
+        origin_pos.cost, origin_pos.f = 0, self.heuristic(origin_pos, dest_pos)
         heapq.heappush(open_heap, origin_pos)
+        
+        nodes_expanded = 0 # Inicia a contagem de nós
+
         while open_heap:
             current = heapq.heappop(open_heap)
             if current not in open_set: continue
+            
+            nodes_expanded += 1 # Incrementa a cada nó processado
+
             open_set.remove(current)
             closed_set.add(current)
-            steps.append({
-                "open": [(p.x, p.y) for p in open_set],
-                "closed": [(p.x, p.y) for p in closed_set]
-            })
-            if current == dest_pos: return reconstruct_path(current), steps
+            
+            if self.sio:
+                step_data = {
+                    "open": [(p.x, p.y) for p in open_set],
+                    "closed": [(p.x, p.y) for p in closed_set]
+                }
+                self.sio.emit(self.update_event, {'step': step_data})
+                self.sio.sleep(self.delay)
+
+            if current == dest_pos:
+                path = reconstruct_path(current)
+                # Prepara as métricas para enviar
+                metrics = {
+                    'path_length': len(path),
+                    'path_cost': current.cost,
+                    'nodes_expanded': nodes_expanded
+                }
+                if self.sio:
+                    # Envia o caminho e as métricas
+                    self.sio.emit(self.solution_event, {'path': path, 'metrics': metrics})
+                return
+
             for neighbor, move_cost in self.grid.neighbors(current):
                 if neighbor.info == 1 or neighbor in closed_set: continue
                 tentative_g = current.cost + move_cost
                 if tentative_g < neighbor.cost:
                     neighbor.parent, neighbor.cost = current, tentative_g
-                    neighbor.f = tentative_g + heuristic(neighbor, dest_pos)
+                    neighbor.f = tentative_g + self.heuristic(neighbor, dest_pos)
                     if neighbor not in open_set:
                         open_set.add(neighbor)
                         heapq.heappush(open_heap, neighbor)
-        return [], steps
+        
+        if self.sio:
+            # Envia um resultado vazio se não encontrar caminho
+            self.sio.emit(self.solution_event, {
+                'path': [], 
+                'metrics': {'path_length': 0, 'path_cost': 0, 'nodes_expanded': nodes_expanded}
+            })
+
+def run_solver_for_comparison(data, heuristic_func, event_prefix):
+    """Função auxiliar para ser executada em background."""
+    m, n = int(data['m']), int(data['n'])
+    start, end = tuple(data['start']), tuple(data['end'])
+    obstacles_coords = [tuple(obs) for obs in data['obstacles']]
+    speed = int(data.get('speed', 50))
+
+    # Cria uma nova grid para cada solver para evitar interferência de estado
+    grid = Grid(m, n, obstacles=obstacles_coords)
+    grid.get(*start).info, grid.get(*end).info = 0, 0
+
+    solver = AStarSolver(grid, heuristic_func, sio_instance=socketio, speed=speed, event_prefix=event_prefix)
+    origin_pos, dest_pos = grid.get(*start), grid.get(*end)
+    solver.run(origin_pos, dest_pos)
 
 # --- CONFIGURAÇÃO DO SERVIDOR FLASK ---
 
 app = Flask(__name__, template_folder='templates', static_folder='static')
+app.config['SECRET_KEY'] = 'your-secret-key'
 CORS(app)
+socketio = SocketIO(app, async_mode='eventlet', cors_allowed_origins="*")
 
 @app.route('/')
 def index(): return render_template('index.html')
+
+@app.route('/compare')
+def compare(): return render_template('compare.html')
 
 @app.route('/generate_maze_api', methods=['POST'])
 def generate_maze_api():
@@ -151,18 +219,44 @@ def generate_maze_api():
     obstacles = generate_maze(m, n, imperfection)
     return jsonify({'obstacles': obstacles})
 
-@app.route('/solve', methods=['POST'])
-def solve():
-    data = request.json
+@socketio.on('solve_maze')
+def handle_solve_maze(data):
     m, n = int(data['m']), int(data['n'])
     start, end = tuple(data['start']), tuple(data['end'])
     obstacles_coords = [tuple(obs) for obs in data['obstacles']]
+    speed = int(data.get('speed', 50))
+    
+    # --- NOVO: Lógica para escolher a heurística ---
+    heuristic_name = data.get('heuristic', 'manhattan') # Padrão é manhattan
+    
+    heuristics = {
+        'manhattan': heuristic_manhattan,
+        'euclidean': heuristic_euclidean,
+        'octile': heuristic_octile
+    }
+    
+    selected_heuristic = heuristics.get(heuristic_name, heuristic_manhattan)
+    # --- FIM DA LÓGICA ---
+
     grid = Grid(m, n, obstacles=obstacles_coords)
     grid.get(*start).info, grid.get(*end).info = 0, 0
-    solver = AStarSolver(grid)
+    
+    # Passa a heurística escolhida para o solver
+    solver = AStarSolver(grid, selected_heuristic, sio_instance=socketio, speed=speed)
     origin_pos, dest_pos = grid.get(*start), grid.get(*end)
-    path, steps = solver.run(origin_pos, dest_pos)
-    return jsonify({'path': path, 'steps': steps})
+    
+    solver.run(origin_pos, dest_pos)
+
+@socketio.on('compare_heuristics')
+def handle_compare_heuristics(data):
+    """Inicia 3 solucionadores em background, um para cada heurística."""
+    heuristics = {
+        'manhattan': heuristic_manhattan,
+        'euclidean': heuristic_euclidean,
+        'octile': heuristic_octile
+    }
+    for name, func in heuristics.items():
+        socketio.start_background_task(run_solver_for_comparison, data, func, name)
 
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    socketio.run(app, debug=True, port=5000)
